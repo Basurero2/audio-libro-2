@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lector Kobo Pro - Índice y Scroll</title>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS & Icons -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Procesamiento -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.1.5/jszip.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/epubjs/dist/epub.min.js"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Merriweather:ital,wght@0,300;0,400;0,700;0,900;1,300;1,400;1,700&family=Lora:ital,wght@0,400;0,600;1,400&family=Open+Sans:wght@400;600&display=swap');
+
+        body { transition: background-color 0.4s ease, color 0.4s ease; }
+
+        /* Fuentes */
+        .font-serif-reader { font-family: 'Merriweather', serif; }
+        .font-lora-reader { font-family: 'Lora', serif; }
+        .font-sans-reader { font-family: 'Open Sans', sans-serif; }
+
+        /* --- COLORES DE FONDO DEL APP --- */
+        .bg-app-light { background-color: #f3f4f6; }
+        .bg-app-sepia { background-color: #eee3cd; }
+        .bg-app-dark { background-color: #121212; }
+
+        /* --- ESTILOS DE LA PÁGINA (TEXTO DEL LIBRO) --- */
+        .book-content-light { color: #1f2937; }
+        .book-content-sepia { color: #463625; }
+        .book-content-dark { color: #d4d4d4; }
+        
+        .reader-page { transition: background-color 0.4s ease, color 0.4s ease, box-shadow 0.4s ease; }
+        .page-light { background-color: #ffffff; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1); }
+        .page-sepia { background-color: #f9f4e6; box-shadow: 0 10px 25px -5px rgba(92, 75, 55, 0.15); }
+        .page-dark { background-color: #1e1e1e; box-shadow: none; border: 1px solid #333; }
+
+        /* --- UI OVERRIDES --- */
+        .ui-light { color: #1f2937; background-color: rgba(255, 255, 255, 0.95); }
+        .ui-dark { color: #e5e5e5; background-color: rgba(26, 26, 26, 0.95); }
+        
+        .input-ui-light { background: #f3f4f6; border-color: #e5e5e5; color: #111; }
+        .input-ui-dark { background: #2a2a2a; border-color: #404040; color: #eee; }
+
+        /* Resaltado */
+        .reading-active { border-radius: 3px; transition: background-color 0.2s; }
+        .theme-light .reading-active { background-color: rgba(255, 235, 59, 0.3); }
+        .theme-sepia .reading-active { background-color: rgba(234, 179, 8, 0.2); border-bottom: 1px solid rgba(161, 98, 7, 0.2); }
+        .theme-dark .reading-active { background-color: rgba(255, 255, 255, 0.15); color: #fff; }
+
+        /* Interacción */
+        .sentence-interactive { transition: background-color 0.15s; border-radius: 2px; }
+        .sentence-interactive:hover { cursor: pointer; }
+        .theme-light .sentence-interactive:hover { background-color: rgba(0,0,0,0.05); }
+        .theme-sepia .sentence-interactive:hover { background-color: rgba(92, 75, 55, 0.08); }
+        .theme-dark .sentence-interactive:hover { background-color: rgba(255,255,255,0.08); }
+
+        /* --- SCROLLBAR MEJORADO (Más grueso y accesible) --- */
+        ::-webkit-scrollbar { 
+            width: 14px; /* Más ancho para fácil agarre */
+        }
+        ::-webkit-scrollbar-thumb { 
+            background-color: rgba(150,150,150,0.4); 
+            border: 3px solid transparent; /* Truco para dar margen interno pero mantener hit-area grande */
+            background-clip: content-box; 
+            border-radius: 10px; 
+        }
+        ::-webkit-scrollbar-thumb:hover { 
+            background-color: rgba(150,150,150,0.7); /* Más oscuro al pasar el mouse */
+            border-width: 2px; /* Se hace ligeramente más grande visualmente */
+        }
+        ::-webkit-scrollbar-track { background: transparent; }
+        
+        .loader {
+            border: 2px solid rgba(0,0,0,0.1); width: 20px; height: 20px; border-radius: 50%;
+            border-left-color: currentColor; animation: spin 0.8s linear infinite;
+        }
+        @keyframes spin { 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        // --- Icon Component ---
+        const Icon = ({ name, size = 20, className }) => {
+            const spanRef = useRef(null);
+            useEffect(() => {
+                if (spanRef.current && window.lucide) {
+                    const i = document.createElement('i');
+                    i.setAttribute('data-lucide', name);
+                    i.setAttribute('width', size);
+                    i.setAttribute('height', size);
+                    if (className) i.className = className;
+                    spanRef.current.innerHTML = '';
+                    spanRef.current.appendChild(i);
+                    window.lucide.createIcons({ root: spanRef.current });
+                }
+            }, [name, size, className]);
+            return <span ref={spanRef} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} />;
+        };
+
+        const App = () => {
+            // Estado Principal
+            const [bookData, setBookData] = useState([]);
+            const [toc, setToc] = useState([]); // Tabla de Contenidos
+            const [chapterOffsets, setChapterOffsets] = useState({}); // Mapa spineIndex -> bookDataIndex
+            const [currentIndex, setCurrentIndex] = useState(0);
+            const [isPlaying, setIsPlaying] = useState(false);
+            const [loadingFile, setLoadingFile] = useState(false);
+            const [fileName, setFileName] = useState("");
+            
+            // Paneles UI
+            const [showSettings, setShowSettings] = useState(false);
+            const [showToc, setShowToc] = useState(false);
+            
+            // Configuración Visual
+            const [theme, setTheme] = useState('light');
+            const [fontSize, setFontSize] = useState(20);
+            const [fontType, setFontType] = useState('serif');
+            const [lineHeight, setLineHeight] = useState(1.8);
+            
+            // Configuración Audio
+            const [selectedVoice, setSelectedVoice] = useState(null);
+            const [voices, setVoices] = useState([]);
+            const [rate, setRate] = useState(1);
+
+            // Refs
+            const activeSentenceRef = useRef(null);
+            const scrollRef = useRef(null);
+            const utteranceRef = useRef(null);
+            const playingRef = useRef(false);
+
+            useEffect(() => { playingRef.current = isPlaying; }, [isPlaying]);
+
+            // Auto-ocultar paneles en móvil al cargar libro
+            useEffect(() => {
+                if (window.innerWidth < 1024 && bookData.length > 0) {
+                    setShowSettings(false);
+                    setShowToc(false);
+                }
+            }, [bookData]);
+
+            // --- Carga de Voces ---
+            useEffect(() => {
+                const loadVoices = () => {
+                    let sysVoices = window.speechSynthesis.getVoices();
+                    sysVoices.sort((a, b) => {
+                        const aScore = (a.name.includes("Natural") ? 10 : 0) + (a.lang.startsWith('es') ? 5 : 0);
+                        const bScore = (b.name.includes("Natural") ? 10 : 0) + (b.lang.startsWith('es') ? 5 : 0);
+                        return bScore - aScore;
+                    });
+                    setVoices(sysVoices);
+                    if (!selectedVoice && sysVoices.length > 0) setSelectedVoice(sysVoices[0]);
+                };
+                loadVoices();
+                window.speechSynthesis.onvoiceschanged = loadVoices;
+                return () => window.speechSynthesis.cancel();
+            }, []);
+
+            // --- Lógica de Reproducción ---
+            const nextSentence = () => {
+                if (playingRef.current) {
+                    setCurrentIndex(prev => {
+                        const next = prev + 1;
+                        playSentence(next);
+                        return next;
+                    });
+                }
+            };
+
+            const playSentence = useCallback((index) => {
+                if (index >= bookData.length) { setIsPlaying(false); return; }
+                
+                const item = bookData[index];
+                if (!item.text?.trim()) {
+                    setCurrentIndex(index + 1);
+                    setTimeout(() => playSentence(index + 1), 20);
+                    return;
+                }
+
+                window.speechSynthesis.cancel();
+                
+                const u = new SpeechSynthesisUtterance(item.text);
+                if (selectedVoice) u.voice = selectedVoice;
+                u.rate = rate;
+                u.onend = () => nextSentence();
+                u.onerror = (e) => { 
+                    if (e.error !== 'interrupted' && e.error !== 'canceled') console.error(e); 
+                };
+                
+                utteranceRef.current = u;
+                setTimeout(() => { if (playingRef.current) window.speechSynthesis.speak(u); }, 10);
+            }, [bookData, selectedVoice, rate]);
+
+            const togglePlay = () => {
+                if (isPlaying) {
+                    setIsPlaying(false);
+                    window.speechSynthesis.cancel();
+                } else {
+                    setIsPlaying(true);
+                    playSentence(currentIndex);
+                }
+            };
+
+            const jumpToChapter = (spineIndex) => {
+                const targetIndex = chapterOffsets[spineIndex];
+                if (targetIndex !== undefined) {
+                    setCurrentIndex(targetIndex);
+                    if(isPlaying) {
+                        window.speechSynthesis.cancel();
+                        setTimeout(() => playSentence(targetIndex), 50);
+                    }
+                    setShowToc(false); // Cerrar índice al seleccionar
+                }
+            };
+
+            // --- PARSEO ROBUSTO CON INDICE ---
+            const handleFile = async (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                
+                setLoadingFile(true);
+                setFileName(file.name);
+                setIsPlaying(false);
+                setCurrentIndex(0);
+                setBookData([]);
+                setToc([]);
+                setChapterOffsets({});
+                window.speechSynthesis.cancel();
+
+                try {
+                    let newBookData = [];
+                    let newChapterOffsets = {};
+
+                    if (/\.epub$/i.test(file.name)) {
+                        const buffer = await file.arrayBuffer();
+                        const book = ePub(buffer);
+                        await book.ready;
+                        
+                        // Cargar Navegación (TOC)
+                        const navigation = await book.loaded.navigation;
+                        
+                        let currentDataIndex = 0;
+
+                        for (let i = 0; i < book.spine.spineItems.length; i++) {
+                            const item = book.spine.spineItems[i];
+                            // Mapear inicio del capítulo
+                            newChapterOffsets[i] = currentDataIndex;
+
+                            try {
+                                const doc = await item.load(book.load.bind(book));
+                                const elements = doc.querySelectorAll('h1, h2, h3, h4, h5, h6, p, blockquote, li, div');
+                                
+                                elements.forEach(el => {
+                                    const rawText = el.textContent.trim();
+                                    if (!rawText) return;
+                                    const tagName = el.tagName.toLowerCase();
+                                    const sentences = rawText.match(/[^.!?\n]+[.!?\n]+["']?|[^.!?\n]+$/g) || [rawText];
+                                    
+                                    sentences.forEach((sentence, j) => {
+                                        const cleanText = sentence.trim();
+                                        if (cleanText) {
+                                            newBookData.push({
+                                                text: cleanText,
+                                                tag: tagName,
+                                                isBlockStart: j === 0 
+                                            });
+                                            currentDataIndex++;
+                                        }
+                                    });
+                                });
+                                item.unload();
+                            } catch (err) { console.warn("Error parsing chapter", err); }
+                        }
+
+                        // Procesar TOC para usar
+                        if (navigation && navigation.toc) {
+                            const processedToc = navigation.toc.map(item => {
+                                // Encontrar a qué spineItem corresponde el href
+                                const spineItem = book.spine.get(item.href);
+                                return {
+                                    label: item.label.trim(),
+                                    spineIndex: spineItem ? spineItem.index : -1
+                                };
+                            }).filter(t => t.spineIndex !== -1);
+                            setToc(processedToc);
+                        }
+
+                    } else {
+                        const text = await file.text();
+                        const paragraphs = text.split(/\n\s*\n/);
+                        paragraphs.forEach(para => {
+                            const sentences = para.match(/[^.!?]+[.!?]+["']?|[^.!?]+$/g) || [para];
+                            sentences.forEach((s, i) => {
+                                if(s.trim()) {
+                                    newBookData.push({ 
+                                        text: s.trim(), 
+                                        tag: 'p', 
+                                        isBlockStart: i === 0 
+                                    });
+                                }
+                            });
+                        });
+                    }
+                    
+                    if (newBookData.length === 0) throw new Error("No se pudo extraer texto legible.");
+                    setBookData(newBookData);
+                    setChapterOffsets(newChapterOffsets);
+
+                    // Mostrar ajustes por defecto en PC si hay libro
+                    if (window.innerWidth >= 1024) setShowSettings(true);
+
+                } catch (error) {
+                    alert("Error al abrir libro: " + error.message);
+                } finally {
+                    setLoadingFile(false);
+                    e.target.value = '';
+                }
+            };
+
+            useEffect(() => {
+                if (activeSentenceRef.current) {
+                    activeSentenceRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            }, [currentIndex]);
+
+            const getBlockStyles = (tag, isBlockStart) => {
+                let classes = isBlockStart ? "block " : "inline ";
+                if (isBlockStart) classes += "mt-4 mb-2 ";
+                else classes += "mr-1 ";
+
+                switch (tag) {
+                    case 'h1': return classes + "text-3xl font-bold text-center leading-tight mt-12 mb-6 border-b pb-4 opacity-90";
+                    case 'h2': return classes + "text-2xl font-bold leading-tight mt-10 mb-4 opacity-90";
+                    case 'h3': return classes + "text-xl font-semibold mt-8 mb-3 opacity-85";
+                    case 'blockquote': return classes + "italic border-l-4 pl-4 py-2 my-4 opacity-80 bg-black/5 dark:bg-white/5 rounded-r";
+                    case 'li': return classes + "ml-6 list-disc display-list-item pl-2";
+                    case 'p': default: return classes + "text-justify leading-relaxed"; 
+                }
+            };
+
+            // --- UI HELPERS ---
+            const isDarkUI = theme === 'dark';
+            const uiClass = isDarkUI ? 'ui-dark' : 'ui-light';
+            const uiInputClass = isDarkUI ? 'input-ui-dark' : 'input-ui-light';
+            const uiBorderClass = isDarkUI ? 'border-white/10' : 'border-black/10';
+            const uiIconClass = isDarkUI ? 'text-gray-300' : 'text-gray-600';
+
+            const fontClass = fontType === 'serif' ? 'font-serif-reader' : fontType === 'lora' ? 'font-lora-reader' : 'font-sans-reader';
+            const bookContentClass = `book-content-${theme} page-${theme}`;
+            const appBgClass = `bg-app-${theme}`;
+
+            return (
+                <div className={`h-screen w-full flex flex-col ${appBgClass} overflow-hidden theme-${theme}`}>
+                    
+                    {/* Header */}
+                    <header className={`px-4 sm:px-6 py-3 flex items-center justify-between border-b ${uiBorderClass} ${uiClass} backdrop-blur-md z-30 shadow-sm shrink-0 relative transition-colors duration-300`}>
+                        <div className="flex items-center gap-3">
+                            {/* Botón Índice (Solo si hay TOC) */}
+                            {toc.length > 0 && (
+                                <button 
+                                    onClick={() => { setShowToc(!showToc); setShowSettings(false); }}
+                                    className={`p-2 rounded-lg transition-colors ${showToc ? (isDarkUI ? 'bg-stone-700' : 'bg-stone-200') : (isDarkUI ? 'hover:bg-white/10 text-white' : 'hover:bg-black/5 text-black')}`}
+                                    title="Índice"
+                                >
+                                    <Icon name="list" size={20} />
+                                </button>
+                            )}
+
+                            <div className="relative group">
+                                <button className={`flex items-center gap-2 px-3 py-2 sm:px-4 sm:py-2 rounded-lg shadow transition-all font-medium text-xs sm:text-sm whitespace-nowrap ${isDarkUI ? 'bg-stone-800 text-white hover:bg-black' : 'bg-white text-stone-800 hover:bg-stone-50 border'}`}>
+                                    {loadingFile ? <div className="loader w-4 h-4" /> : <Icon name="book-open" size={18} />}
+                                    <span>{bookData.length > 0 ? 'Cambiar' : 'Abrir EPUB'}</span>
+                                </button>
+                                <input type="file" accept=".epub,.txt" onChange={handleFile} className="absolute inset-0 opacity-0 cursor-pointer" />
+                            </div>
+                        </div>
+
+                        {/* Controles Centrales */}
+                        {bookData.length > 0 && (
+                            <div className={`absolute left-1/2 transform -translate-x-1/2 flex items-center rounded-full p-1 shadow-inner border ${uiBorderClass} ${isDarkUI ? 'bg-stone-800' : 'bg-stone-100'}`}>
+                                <button onClick={() => {
+                                    const p = Math.max(0, currentIndex - 1); setCurrentIndex(p);
+                                    if(isPlaying) { window.speechSynthesis.cancel(); setTimeout(() => playSentence(p), 20); }
+                                }} className={`p-2 rounded-full transition hidden sm:block ${isDarkUI ? 'hover:bg-white/10 text-stone-300' : 'hover:bg-black/10 text-stone-600'}`}><Icon name="chevron-left" size={22} /></button>
+                                
+                                <button onClick={togglePlay} className={`mx-1 sm:mx-2 w-10 h-10 flex items-center justify-center rounded-full shadow-lg hover:scale-105 transition active:scale-95 ${isDarkUI ? 'bg-white text-black' : 'bg-black text-white'}`}>
+                                    <Icon name={isPlaying ? "pause" : "play"} size={20} fill="currentColor" />
+                                </button>
+                                
+                                <button onClick={() => {
+                                    const n = Math.min(bookData.length - 1, currentIndex + 1); setCurrentIndex(n);
+                                    if(isPlaying) { window.speechSynthesis.cancel(); setTimeout(() => playSentence(n), 20); }
+                                }} className={`p-2 rounded-full transition hidden sm:block ${isDarkUI ? 'hover:bg-white/10 text-stone-300' : 'hover:bg-black/10 text-stone-600'}`}><Icon name="chevron-right" size={22} /></button>
+                            </div>
+                        )}
+                        
+                        {/* Toggle Settings */}
+                        <button 
+                            onClick={() => { setShowSettings(!showSettings); setShowToc(false); }}
+                            className={`p-2 rounded-lg transition-colors ${showSettings ? (isDarkUI ? 'bg-stone-700' : 'bg-stone-200') : (isDarkUI ? 'hover:bg-white/10 text-white' : 'hover:bg-black/5 text-black')}`}
+                            title="Ajustes"
+                        >
+                            <Icon name="settings" size={20} />
+                        </button>
+                    </header>
+
+                    {/* Área Principal */}
+                    <main className="flex-1 overflow-hidden flex relative">
+                        
+                        {/* PANEL ÍNDICE (Izquierda) */}
+                        <div className={`
+                            fixed inset-y-0 left-0 z-40 w-72 shadow-2xl border-r ${uiBorderClass}
+                            lg:static lg:inset-auto 
+                            backdrop-blur-xl ${uiClass}
+                            transition-all duration-300 ease-in-out
+                            flex flex-col
+                            ${showToc ? 'translate-x-0' : '-translate-x-full lg:w-0 lg:overflow-hidden lg:border-none'}
+                        `}>
+                            <div className="p-4 border-b opacity-50 font-bold text-xs uppercase tracking-widest flex justify-between items-center">
+                                <span>Tabla de Contenidos</span>
+                                <button onClick={() => setShowToc(false)} className="lg:hidden"><Icon name="x" size={16}/></button>
+                            </div>
+                            <div className="overflow-y-auto flex-1 p-2">
+                                {toc.map((item, idx) => (
+                                    <button 
+                                        key={idx} 
+                                        onClick={() => jumpToChapter(item.spineIndex)}
+                                        className={`w-full text-left p-3 rounded-md text-sm hover:opacity-70 transition-colors mb-1 truncate ${isDarkUI ? 'hover:bg-white/5' : 'hover:bg-black/5'}`}
+                                    >
+                                        {item.label}
+                                    </button>
+                                ))}
+                                {toc.length === 0 && <div className="p-4 text-center opacity-50 text-sm">Sin índice disponible</div>}
+                            </div>
+                        </div>
+
+                        {/* LIENZO DE LECTURA */}
+                        <div ref={scrollRef} className="flex-1 overflow-y-auto scroll-smooth p-4 md:p-0 w-full relative z-10">
+                            {!bookData.length && !loadingFile && (
+                                <div className={`h-full flex flex-col items-center justify-center opacity-40 px-4 text-center ${isDarkUI ? 'text-white' : 'text-black'}`}>
+                                    <Icon name="library" size={64} strokeWidth={1.5} className="mb-6" />
+                                    <h2 className="text-2xl font-serif font-bold mb-2">Tu Biblioteca Personal</h2>
+                                    <p className="text-sm">Sube un archivo EPUB o TXT para leer y escuchar.</p>
+                                </div>
+                            )}
+
+                            {bookData.length > 0 && (
+                                <div className={`max-w-3xl mx-auto py-8 px-6 sm:px-12 min-h-full lg:my-4 rounded-sm transition-all duration-300 ${fontClass} ${bookContentClass}`} 
+                                     style={{ fontSize: `${fontSize}px`, lineHeight: lineHeight }}>
+                                    
+                                    {bookData.map((item, i) => {
+                                        const isActive = i === currentIndex;
+                                        return (
+                                            <span 
+                                                key={i}
+                                                ref={isActive ? activeSentenceRef : null}
+                                                onClick={() => { 
+                                                    setCurrentIndex(i); 
+                                                    if(isPlaying) { window.speechSynthesis.cancel(); setTimeout(() => playSentence(i), 20); }
+                                                }}
+                                                className={`${getBlockStyles(item.tag, item.isBlockStart)} sentence-interactive ${isActive ? 'reading-active' : ''}`}
+                                            >
+                                                {item.text}
+                                            </span>
+                                        );
+                                    })}
+                                    
+                                    <div className="h-32 text-center text-sm opacity-30 mt-12 font-sans">~ Fin ~</div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* PANEL AJUSTES (Derecha) */}
+                        <div className={`
+                            fixed inset-x-0 bottom-0 z-40 rounded-t-2xl shadow-2xl border-t ${uiBorderClass}
+                            lg:static lg:inset-auto lg:border-l lg:border-t-0 lg:rounded-none lg:shadow-none
+                            backdrop-blur-xl ${uiClass}
+                            transition-all duration-300 ease-in-out
+                            flex flex-col
+                            ${showSettings ? 'translate-y-0 lg:translate-x-0 lg:w-80' : 'translate-y-full lg:translate-y-0 lg:translate-x-full lg:w-0 lg:overflow-hidden'}
+                        `}
+                        style={{ maxHeight: '60vh', height: 'auto' }}
+                        >
+                            {/* Cabecera Panel Móvil */}
+                            <div className="w-full flex justify-center pt-3 pb-1 lg:hidden" onClick={() => setShowSettings(false)}>
+                                <div className={`w-12 h-1.5 rounded-full cursor-pointer ${isDarkUI ? 'bg-stone-600' : 'bg-stone-300'}`}></div>
+                            </div>
+
+                            <div className="p-6 overflow-y-auto h-full lg:h-auto flex flex-col gap-6">
+                                
+                                <div className="flex justify-between items-center lg:hidden mb-2">
+                                    <h3 className="font-bold text-lg">Ajustes</h3>
+                                    <button onClick={() => setShowSettings(false)} className={`p-2 rounded-full ${uiInputClass}`}><Icon name="x" size={16}/></button>
+                                </div>
+
+                                {/* Tipografía */}
+                                <section>
+                                    <h3 className={`text-[10px] font-bold uppercase tracking-widest opacity-40 mb-3 ${isDarkUI ? 'text-white' : 'text-black'}`}>Tipografía</h3>
+                                    
+                                    <div className={`flex p-1 rounded-lg mb-4 ${uiInputClass}`}>
+                                        <button onClick={() => setFontType('serif')} className={`flex-1 py-2 text-xs font-bold rounded-md transition ${fontType==='serif' ? (isDarkUI ? 'bg-stone-600 text-white' : 'bg-white text-black shadow-sm') : 'opacity-50'}`}>Serif</button>
+                                        <button onClick={() => setFontType('lora')} className={`flex-1 py-2 text-xs font-bold rounded-md transition ${fontType==='lora' ? (isDarkUI ? 'bg-stone-600 text-white' : 'bg-white text-black shadow-sm') : 'opacity-50'}`}>Lora</button>
+                                        <button onClick={() => setFontType('sans')} className={`flex-1 py-2 text-xs font-bold rounded-md transition ${fontType==='sans' ? (isDarkUI ? 'bg-stone-600 text-white' : 'bg-white text-black shadow-sm') : 'opacity-50'}`}>Sans</button>
+                                    </div>
+
+                                    <div className="flex items-center justify-between mb-4 gap-4">
+                                        <button onClick={() => setFontSize(s => Math.max(14, s-1))} className={`p-3 rounded-lg flex-1 flex justify-center ${uiInputClass} hover:opacity-80`}><Icon name="minus" size={16}/></button>
+                                        <span className="text-sm font-bold w-12 text-center">{fontSize}px</span>
+                                        <button onClick={() => setFontSize(s => Math.min(40, s+1))} className={`p-3 rounded-lg flex-1 flex justify-center ${uiInputClass} hover:opacity-80`}><Icon name="plus" size={16}/></button>
+                                    </div>
+
+                                    <div className="space-y-2">
+                                        <div className="flex justify-between text-xs font-bold opacity-50"><span>Interlineado</span><span>{lineHeight}</span></div>
+                                        <input type="range" min="1.2" max="2.4" step="0.1" value={lineHeight} onChange={e => setLineHeight(parseFloat(e.target.value))} className={`w-full h-1.5 rounded-lg appearance-none cursor-pointer ${isDarkUI ? 'bg-stone-700 accent-white' : 'bg-stone-200 accent-stone-600'}`} />
+                                    </div>
+                                </section>
+
+                                {/* Tema */}
+                                <section>
+                                    <h3 className={`text-[10px] font-bold uppercase tracking-widest opacity-40 mb-3 ${isDarkUI ? 'text-white' : 'text-black'}`}>Tema</h3>
+                                    <div className="grid grid-cols-3 gap-3">
+                                        <button onClick={() => setTheme('light')} className={`h-12 rounded-lg border-2 flex items-center justify-center transition-all ${theme==='light' ? 'border-blue-500 scale-105' : 'border-transparent bg-stone-200 hover:bg-stone-300'}`}><div className="w-6 h-6 rounded-full bg-white border shadow-sm"></div></button>
+                                        <button onClick={() => setTheme('sepia')} className={`h-12 rounded-lg border-2 flex items-center justify-center transition-all ${theme==='sepia' ? 'border-blue-500 scale-105' : 'border-transparent bg-[#eaddcf] hover:opacity-80'}`}><div className="w-6 h-6 rounded-full bg-[#f9f4e6] border border-stone-300"></div></button>
+                                        <button onClick={() => setTheme('dark')} className={`h-12 rounded-lg border-2 flex items-center justify-center transition-all ${theme==='dark' ? 'border-blue-500 scale-105' : 'border-transparent bg-stone-700 hover:bg-stone-600'}`}><div className="w-6 h-6 rounded-full bg-[#1e1e1e] border border-stone-600"></div></button>
+                                    </div>
+                                </section>
+
+                                {/* Narrador */}
+                                <section>
+                                    <h3 className={`text-[10px] font-bold uppercase tracking-widest opacity-40 mb-3 ${isDarkUI ? 'text-white' : 'text-black'}`}>Narrador</h3>
+                                    <div className={`p-3 rounded-lg mb-4 ${uiInputClass}`}>
+                                        <select className={`w-full bg-transparent text-xs font-medium outline-none truncate ${isDarkUI ? 'text-white' : 'text-black'}`}
+                                                value={selectedVoice?.name || ''} 
+                                                onChange={e => {
+                                                    const v = voices.find(x => x.name === e.target.value);
+                                                    setSelectedVoice(v);
+                                                    if(isPlaying) { window.speechSynthesis.cancel(); setIsPlaying(false); }
+                                                }}>
+                                            {voices.map((v, i) => (
+                                                <option key={i} value={v.name} className="text-black">{v.name.replace(/Microsoft|Google/g, '').trim()}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div className={`flex items-center gap-3 text-xs font-bold opacity-60 ${uiIconClass}`}>
+                                        <Icon name="turtle" size={16} />
+                                        <input type="range" min="0.5" max="2" step="0.1" value={rate} onChange={e => setRate(parseFloat(e.target.value))} className={`flex-1 h-1.5 rounded-lg appearance-none cursor-pointer ${isDarkUI ? 'bg-stone-700 accent-white' : 'bg-stone-200 accent-stone-600'}`} />
+                                        <Icon name="rabbit" size={16} />
+                                    </div>
+                                </section>
+                            </div>
+                        </div>
+                    </main>
+                    
+                    {/* Overlay para Móvil */}
+                    {(showSettings || showToc) && bookData.length > 0 && (
+                        <div 
+                            className="fixed inset-0 bg-black/30 z-30 lg:hidden backdrop-blur-sm transition-opacity"
+                            onClick={() => { setShowSettings(false); setShowToc(false); }}
+                        ></div>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
